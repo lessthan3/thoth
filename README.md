@@ -2,7 +2,8 @@
 
 Living knowledge for your codebase. A [Claude Code](https://claude.com/claude-code) plugin that
 gives Claude institutional memory about each repository (architecture decisions, code patterns,
-gotchas), keeps that knowledge in sync as the code evolves, and reviews every PR before it opens.
+gotchas), keeps that knowledge in sync as the code evolves, remembers how each feature was
+verified, and reviews every PR before it opens.
 
 ## What It Does
 
@@ -12,8 +13,13 @@ skill rules (keywords and intent patterns) and points Claude at the right skill 
 **Skill Evolution**: `/thoth:check-skills` analyzes the branch's changes and suggests skill
 updates, new skills, and doc updates, so documentation keeps up with the code.
 
-**Pre-PR Gate**: blocks `gh pr create` until Claude has run `/thoth:self-review`, and
-`/thoth:check-skills` too in repositories that have skill rules. See
+**Verify Recipes**: `/thoth:verify` proves a change works. The first time a feature is verified,
+Claude records how as a recipe; the next change to that feature replays it instead of working it
+out again. See [Verify with recipes](#verify-with-recipes).
+
+**Pre-PR Gate**: blocks `gh pr create` until Claude has run `/thoth:self-review`, plus
+`/thoth:check-skills` in repositories that have skill rules and `/thoth:verify` in repositories
+that have a `.claude/skills/verify/` folder. See
 [Self-review before PRs](#self-review-before-prs).
 
 Thoth is one plugin for every repository. The engine lives in the plugin; each repository keeps
@@ -54,8 +60,9 @@ Or inside Claude Code: `/plugin marketplace add lessthan3/thoth`, then
 
 ## Set Up a Repository
 
-The review gate works everywhere with no setup. Skill activation and `/thoth:check-skills` need
-a `.claude/skills/skill-rules.json`; without one, Thoth stays silent in that repository.
+The review gate and `/thoth:verify` work everywhere with no setup. Skill activation and
+`/thoth:check-skills` need a `.claude/skills/skill-rules.json`; without one, Thoth makes no skill
+suggestions in that repository.
 
 Run `/thoth:setup` in the repository. It creates a starter `skill-rules.json` and
 `SKILL-AUTHORING.md` under `.claude/skills/` and proposes a first set of domains. Then write the
@@ -120,9 +127,9 @@ skill files and commit `.claude/skills/`.
 Skills and subdomains match prompts on their own triggers, even when their parent domain doesn't.
 For file coverage in `/thoth:check-skills`, the domain's `pathPatterns` must also match.
 
-`config.baseBranch` is the branch `/thoth:check-skills` and `/thoth:self-review` diff against.
-`GITHUB_BASE_REF` or `BASE_BRANCH` in the environment overrides it for `/thoth:check-skills`;
-an argument to `/thoth:self-review` overrides it there.
+`config.baseBranch` is the branch `/thoth:check-skills`, `/thoth:verify` and `/thoth:self-review`
+diff against. `GITHUB_BASE_REF` or `BASE_BRANCH` in the environment overrides it for
+`/thoth:check-skills` and `/thoth:verify`; an argument to `/thoth:self-review` overrides it there.
 
 **Evolution patterns** in `config.evolutionPatterns` flag kinds of change worth a skill update:
 
@@ -167,6 +174,59 @@ changed in the branch but the doc didn't:
 
 Put extra instructions for `/thoth:check-skills` in `.claude/skills/check-skills.local.md`. The
 skill reads and follows that file in this repository only.
+
+## Verify with recipes
+
+Working out how to exercise a feature is the expensive part of verifying a change: which stack to
+start, what data to seed, how to sign in, where to look. It's also different on every platform.
+`/thoth:verify` has Claude work it out once and record it as a recipe. The next change to that
+feature replays the recipe.
+
+Verify is the process; proof is its output. Each run ends with a proof for the PR description:
+what was verified, which recipes were replayed or recorded, the evidence, and what was not
+verified and why.
+
+Recipes need no setup. They are markdown files in `.claude/skills/verify/recipes/`, committed
+with the code:
+
+```markdown
+---
+description: A viewer sends a chat message and other viewers see it in the chat panel
+covers:
+  - "src/chat/**"
+  - "src/panels/ChatPanel/**"
+---
+
+# Chat messages
+
+## Setup
+What must be running and what data must exist, as commands.
+
+## Steps
+1. `<command>`: what it does. Expect: <the output or screen that proves it>.
+
+## Gotchas
+- <a dead end, and what works instead>
+```
+
+- `description`: what the recipe proves.
+- `covers`: glob patterns (`*`, `**`, `?`, `{a,b}`) for the feature's own code. A recipe is
+  replayed when the branch changes a file they match. Quote each pattern.
+- Scripts, steps files and fixtures a recipe uses go in a folder beside it, such as
+  `.claude/skills/verify/recipes/chat-messages/`.
+
+`/thoth:verify` lists the recipes that cover the branch's changes, and the changed files no recipe
+covers. Claude replays the first. For the second it verifies the behaviour and records a recipe.
+When a replay fails, it works out whether the change or the recipe is wrong and fixes that one.
+Without a `config.baseBranch`, the branch is compared with the remote's default branch.
+
+**A repository's own verify skill.** If the repository has a `.claude/skills/verify/SKILL.md`,
+`/thoth:verify` reads and follows it: the checks CI runs, how to start the stack, what the report
+must contain. That skill says how to verify anything in the repository; recipes remember how each
+feature was verified.
+
+**The gate.** The pre-PR gate requires `/thoth:verify` in a repository that has a
+`.claude/skills/verify/` folder. Recording the first recipe creates it.
 
 ## Self-review before PRs
 

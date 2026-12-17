@@ -33,6 +33,8 @@ function resolveRoot(dir: string): string {
 export let PROJECT_DIR: string = resolveRoot(process.cwd());
 export let SKILLS_DIR: string = join(PROJECT_DIR, '.claude', 'skills');
 export let SKILL_RULES_PATH: string = join(SKILLS_DIR, 'skill-rules.json');
+/** Holds the repository's own verify skill, if it has one, and its recorded `recipes/`. */
+export let VERIFY_DIR: string = join(SKILLS_DIR, 'verify');
 
 /**
  * Point Thoth at the directory Claude is working in. Hooks pass the payload's `cwd`, which
@@ -45,9 +47,18 @@ export function useProjectFrom(dir: string | undefined): void {
   PROJECT_DIR = gitRoot(dir) ?? dir;
   SKILLS_DIR = join(PROJECT_DIR, '.claude', 'skills');
   SKILL_RULES_PATH = join(SKILLS_DIR, 'skill-rules.json');
+  VERIFY_DIR = join(SKILLS_DIR, 'verify');
 }
 
 /** True when this repository has set Thoth up. Without it, Thoth's skill features stay silent. */
 export function hasSkillRules(): boolean {
   return existsSync(SKILL_RULES_PATH);
+}
+
+/**
+ * True when this repository has a `.claude/skills/verify/` folder: a verify skill of its own or
+ * recorded recipes live there. Recording the first recipe is what turns the gate's verify step on.
+ */
+export function hasVerify(): boolean {
+  return existsSync(VERIFY_DIR);
 }

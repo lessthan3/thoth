@@ -1,6 +1,6 @@
 {
   "name": "thoth",
-  "description": "Suggests repo skills, keeps them current, and reviews each PR before it opens.",
+  "description": "Suggests repo skills, keeps them current, replays recorded verify recipes, and reviews each PR before it opens.",
   "author": {
     "name": "Maestro"
   },

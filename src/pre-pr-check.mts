@@ -2,7 +2,8 @@
  * Pre-PR gate (PreToolUse hook, Bash matcher)
  *
  * Blocks Claude from opening a pull request until it has reviewed the change. Every repository
- * needs /thoth:self-review; repositories with a skill-rules.json also need /thoth:check-skills.
+ * needs /thoth:self-review; repositories with a skill-rules.json also need /thoth:check-skills,
+ * and repositories with a `.claude/skills/verify/` folder also need /thoth:verify.
  *
  * Input (stdin): the PreToolUse hook payload, with the Bash command in `tool_input.command`.
  * Output (stdout): a deny decision when the command opens a PR without the completion marker;
@@ -12,7 +13,7 @@
  * blocked rather than let through.
  */
 
-import { hasSkillRules, useProjectFrom } from './project.mjs';
+import { hasSkillRules, hasVerify, useProjectFrom } from './project.mjs';
 
 // gh accepts `-R/--repo` both before and after `pr`: `gh -R o/r pr create`, `gh pr -R o/r create`.
 const REPO_OPT = String.raw`(?:\s+(?:-R|--repo)(?:=|\s+)\S+)*`;
@@ -21,20 +22,34 @@ const MARKER = 'pre-pr-checks-done';
 // Only the documented trailing bash comment counts, not the word inside a title or body.
 const MARKER_COMMENT = new RegExp(`(^|\\s)#\\s*${MARKER}\\s*$`);
 
-function denyReason(checkSkills: boolean): string {
+function denyReason(checkSkills: boolean, verify: boolean): string {
+  const names: string[] = [];
   const steps: string[] = [];
   if (checkSkills) {
+    names.push('/thoth:check-skills');
     steps.push(
       'Use the Skill tool with skill="thoth:check-skills"\n' +
         '  Review the output and address any skill update suggestions.',
     );
   }
+  names.push('/thoth:self-review');
   steps.push(
     'Use the Skill tool with skill="thoth:self-review"\n' +
       '  Fix what the review confirms. Put declined findings in the PR description.',
   );
-  const checks = checkSkills ? '/thoth:check-skills and /thoth:self-review' : '/thoth:self-review';
-  const both = checkSkills ? 'both checks' : 'the review';
+  // Last, so the proof describes the code the PR contains, review fixes included.
+  if (verify) {
+    names.push('/thoth:verify');
+    steps.push(
+      'Use the Skill tool with skill="thoth:verify"\n' +
+        '  Replay the recipes for what changed and record new ones. Put the proof in the PR\n' +
+        '  description. If the code changed since you last verified, replay again.',
+    );
+  }
+  const checks =
+    names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  const ran =
+    names.length === 1 ? 'the review' : names.length === 2 ? 'both checks' : 'all three checks';
   const lines = [`⚠️ BLOCKED: You MUST run ${checks} before creating a PR.`, ''];
   steps.forEach((step, i) => {
     lines.push(`STEP ${i + 1} (MANDATORY):`, `  ${step}`, '');
@@ -46,9 +61,9 @@ function denyReason(checkSkills: boolean): string {
     `  Re-run your gh pr create command with '# ${MARKER}' appended as a bash comment.`,
     `  Example: gh pr create --title "..." --body "..." # ${MARKER}`,
     '',
-    `⛔ DO NOT append '# ${MARKER}' without running ${both} first.`,
-    `   Using the marker without running ${both} is a violation of project rules.`,
-    `   If you already ran ${both} in this conversation, you may proceed to the last step.`,
+    `⛔ DO NOT append '# ${MARKER}' without running ${ran} first.`,
+    `   Using the marker without running ${ran} is a violation of project rules.`,
+    `   If you already ran ${ran} in this conversation, you may proceed to the last step.`,
   );
   return lines.join('\n');
 }
@@ -75,7 +90,7 @@ async function main(): Promise<void> {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: denyReason(hasSkillRules()),
+        permissionDecisionReason: denyReason(hasSkillRules(), hasVerify()),
       },
     }),
   );
