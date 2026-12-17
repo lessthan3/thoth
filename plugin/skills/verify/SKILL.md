@@ -117,6 +117,9 @@ Evidence: <step or command> -> <what it printed or showed>, one line each; scree
 Not verified: <what, and why>
 ```
 
+The pre-PR gate looks for the `Recipes:` line at the start of a line of the PR description. When
+nothing on the branch changes behaviour someone can observe, write `Recipes: none (<why>)`.
+
 A check you could not run is `Not verified`, with the reason. Never report it as passed, and
 never swap in a weaker check without saying so.
 

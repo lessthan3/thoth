@@ -226,7 +226,9 @@ must contain. That skill says how to verify anything in the repository; recipes 
 feature was verified.
 
 **The gate.** The pre-PR gate requires `/thoth:verify` in a repository that has a
-`.claude/skills/verify/` folder. Recording the first recipe creates it.
+`.claude/skills/verify/` folder. Recording the first recipe creates it. There the gate also reads
+the PR description (`--body`, or the `--body-file`) and blocks until it holds the proof's
+`Recipes:` line, so the completion marker alone does not open the PR.
 
 ## Self-review before PRs
 

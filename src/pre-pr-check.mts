@@ -5,15 +5,23 @@
  * needs /thoth:self-review; repositories with a skill-rules.json also need /thoth:check-skills,
  * and repositories with a `.claude/skills/verify/` folder also need /thoth:verify.
  *
+ * The marker is an honour system, and Claude learns to append it up front. So in a repository
+ * that verifies, the gate also reads the PR description and blocks until it holds the proof
+ * /thoth:verify writes: a `Recipes:` line.
+ *
  * Input (stdin): the PreToolUse hook payload, with the Bash command in `tool_input.command`.
- * Output (stdout): a deny decision when the command opens a PR without the completion marker;
- * nothing otherwise, which lets the command run.
+ * Output (stdout): a deny decision when the command opens a PR without the completion marker or
+ * without the proof; nothing otherwise, which lets the command run.
  *
  * The hook is registered with `onFailure: "block"`, so if this script crashes the command is
  * blocked rather than let through.
  */
 
-import { hasSkillRules, hasVerify, useProjectFrom } from './project.mjs';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+
+import { PROJECT_DIR, hasSkillRules, hasVerify, useProjectFrom } from './project.mjs';
 
 // gh accepts `-R/--repo` both before and after `pr`: `gh -R o/r pr create`, `gh pr -R o/r create`.
 const REPO_OPT = String.raw`(?:\s+(?:-R|--repo)(?:=|\s+)\S+)*`;
@@ -21,6 +29,48 @@ const PR_CREATE = new RegExp(String.raw`\bgh${REPO_OPT}\s+pr${REPO_OPT}\s+(creat
 const MARKER = 'pre-pr-checks-done';
 // Only the documented trailing bash comment counts, not the word inside a title or body.
 const MARKER_COMMENT = new RegExp(`(^|\\s)#\\s*${MARKER}\\s*$`);
+
+const BODY_FILE = /(?:--body-file|-F)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/;
+// The line of the proof that names the recipes, at the start of a line of the description. A
+// body passed inline may carry its newlines as a literal `\n`.
+const PROOF_LINE = /(?:^|\n|\\n)[ \t>*_-]*Recipes:[ \t*_]*\S/;
+
+/**
+ * True when the PR description holds the proof. The description is the command's own text
+ * (`--body`, or a heredoc that writes the file) plus the `--body-file`, when it can be read.
+ */
+function hasProof(command: string, cwd: string): boolean {
+  let text = command;
+  const match = BODY_FILE.exec(command);
+  const file = match?.[1] ?? match?.[2] ?? match?.[3];
+  if (file) {
+    try {
+      const path = resolve(cwd, file.replace(/^~(?=\/)/, homedir()));
+      text += `\n${readFileSync(path, 'utf-8')}`;
+    } catch {
+      // Not there yet, or not a path: the command's own text is all there is to read.
+    }
+  }
+  return PROOF_LINE.test(text);
+}
+
+const NO_PROOF = [
+  "⚠️ BLOCKED: the PR description has no proof from /thoth:verify.",
+  '',
+  'This repository verifies its changes (.claude/skills/verify/). The description must hold the',
+  'proof block /thoth:verify ends with, including its `Recipes:` line.',
+  '',
+  'STEP 1 (MANDATORY):',
+  '  Use the Skill tool with skill="thoth:verify"',
+  "  Follow it even if you verified the change another way: it records how, so the next change",
+  '  to this feature replays it. If you already ran it in this conversation, skip to step 2.',
+  '',
+  'STEP 2:',
+  '  Put its proof block in the PR description, under the verification heading if the template',
+  '  has one. Pass the description with --body or --body-file, then re-run the command.',
+  '',
+  '⛔ DO NOT write a `Recipes:` line for a recipe you did not replay or record.',
+].join('\n');
 
 function denyReason(checkSkills: boolean, verify: boolean): string {
   const names: string[] = [];
@@ -43,7 +93,8 @@ function denyReason(checkSkills: boolean, verify: boolean): string {
     steps.push(
       'Use the Skill tool with skill="thoth:verify"\n' +
         '  Replay the recipes for what changed and record new ones. Put the proof in the PR\n' +
-        '  description. If the code changed since you last verified, replay again.',
+        '  description: the gate looks for its `Recipes:` line. If the code changed since you\n' +
+        '  last verified, replay again.',
     );
   }
   const checks =
@@ -82,15 +133,20 @@ async function main(): Promise<void> {
     return; // Not a payload we understand: leave the command alone.
   }
 
-  if (!PR_CREATE.test(command) || MARKER_COMMENT.test(command)) return;
+  if (!PR_CREATE.test(command)) return;
   useProjectFrom(cwd);
+
+  let reason: string;
+  if (!MARKER_COMMENT.test(command)) reason = denyReason(hasSkillRules(), hasVerify());
+  else if (hasVerify() && !hasProof(command, cwd ?? PROJECT_DIR)) reason = NO_PROOF;
+  else return;
 
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: denyReason(hasSkillRules(), hasVerify()),
+        permissionDecisionReason: reason,
       },
     }),
   );
