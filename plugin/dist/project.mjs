@@ -5,7 +5,7 @@
  * the repository's own files goes through these bindings. They're live ESM bindings: importers
  * read the current values after a hook calls `useProjectFrom()`.
  */
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
 function gitRoot(dir) {
@@ -46,4 +46,16 @@ export function useProjectFrom(dir) {
 /** True when this repository has set Thoth up. Without it, Thoth's skill features stay silent. */
 export function hasSkillRules() {
     return existsSync(SKILL_RULES_PATH);
+}
+/**
+ * True when this repository's skill-rules.json has a `verify` domain: its verify skills are
+ * registered there. Writing the first one is what turns the gate's verify step on.
+ */
+export function hasVerify() {
+    try {
+        return Boolean(JSON.parse(readFileSync(SKILL_RULES_PATH, 'utf-8'))?.domains?.verify);
+    }
+    catch {
+        return false;
+    }
 }

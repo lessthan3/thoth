@@ -30,6 +30,8 @@ It reports:
 4. What skill updates or new skills are recommended
 5. Which docs describe code that changed but weren't updated, if the repository configures
    `docs` in `skill-rules.json`
+6. Which verify skills cover the changes and which changed files have none, if the repository
+   has a `verify` domain in `skill-rules.json`
 
 ## 3. Act on the output
 
@@ -43,6 +45,9 @@ It reports:
   4. `(MISSING — create it)` means there's no doc at that path yet. Create it only if the change
      warrants one; otherwise say so.
   5. If a listed doc genuinely needs no change, say why instead of editing it.
+- **VERIFY SKILLS TO REPLAY / NO VERIFY SKILL / VERIFY SKILLS TO FIX**: don't act on these
+  here. `/thoth:verify` replays, writes and fixes verify skills, and the pre-PR gate runs it
+  after the review.
 - **No suggestions**: current coverage is adequate.
 
 Skill paths in the output are relative to `.claude/skills/`. When it suggests updating

@@ -23,6 +23,8 @@ repository: the skill rules that decide which skills to suggest, and the authori
    - Write the first skill files under `.claude/skills/<domain>/SKILL.md`.
    - Commit `.claude/skills/`.
    - Run `/thoth:check-skills` to see coverage for the current branch.
+   - Run `/thoth:verify` when a change is ready. It writes down how each feature was verified as
+     a verify skill in `.claude/skills/verify/`, and replays that next time.
 
 Optional settings in `skill-rules.json`, mention them if they fit the repository:
 

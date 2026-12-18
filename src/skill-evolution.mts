@@ -16,10 +16,19 @@
  * - Can be run directly from a repository: node <plugin>/dist/skill-evolution.mjs
  */
 
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
-import { execFileSync } from 'child_process';
 import { PROJECT_DIR, SKILLS_DIR, SKILL_RULES_PATH } from './project.mjs';
+import {
+  type ChangeSource,
+  type FileChange,
+  branchPoint,
+  defaultBranch,
+  getChangedFiles,
+  git,
+  splitLines,
+} from './changes.mjs';
+import { matchesGlobPattern } from './glob.mjs';
 
 // ============================================================================
 // Types
@@ -101,15 +110,6 @@ interface GlobalPattern {
   }>;
 }
 
-interface FileChange {
-  path: string;
-  additions: number;
-  deletions: number;
-  isNew: boolean;
-}
-
-type ChangeSource = 'committed' | 'working-tree';
-
 interface PatternDetection {
   pattern: string;
   files: string[];
@@ -122,6 +122,21 @@ interface CoverageResult {
   subdomain?: string;
   skillFilePath: string;
   specificity: number; // 1=domain, 2=subdomain, 2.5=domain-skill, 3=subdomain-skill
+}
+
+/** A verify skill whose patterns match this branch's changes. */
+interface VerifyMatch {
+  name: string;
+  path: string; // relative to .claude/skills/
+  description: string;
+  files: string[];
+  updated: boolean; // edited on this branch
+}
+
+interface VerifyReport {
+  replay: VerifyMatch[];
+  uncovered: string[];
+  problems: string[];
 }
 
 interface SkillSuggestion {
@@ -137,127 +152,6 @@ interface SkillSuggestion {
 // ============================================================================
 // Git Analysis (with CI/shallow clone support)
 // ============================================================================
-
-function parseNumstat(output: string): FileChange[] {
-  return output
-    .trim()
-    .split('\n')
-    .filter((line) => line.trim())
-    .map((line) => {
-      const parts = line.split('\t');
-      const [additions, deletions, path] = parts;
-      return {
-        path: path || '',
-        additions: parseInt(additions) || 0,
-        deletions: parseInt(deletions) || 0,
-        isNew: deletions === '0' || parseInt(deletions) === 0,
-      };
-    })
-    // Exclude .claude changes from analysis
-    .filter((f) => f.path && !f.path.startsWith('.claude/'));
-}
-
-/**
- * Runs git with an argument list, never a shell: refs come from skill-rules.json and env vars,
- * which a cloned repository controls. Returns null when git fails (usually an unknown ref).
- */
-function git(args: string[]): string | null {
-  try {
-    return execFileSync('git', args, {
-      encoding: 'utf-8',
-      cwd: PROJECT_DIR,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-  } catch {
-    return null;
-  }
-}
-
-const branchPoints = new Map<string, string | null>();
-
-/**
- * The commit this branch forked from: the merge-base of HEAD and the first base ref that
- * resolves (`origin/<base>`, then `<base>`). The base comes from GITHUB_BASE_REF, BASE_BRANCH or
- * config.baseBranch; anything that isn't a valid branch name (including `-option` lookalikes) is
- * ignored. Null when no base resolves, e.g. a shallow CI clone or no remote.
- */
-function branchPoint(baseBranch: string): string | null {
-  const target = process.env.GITHUB_BASE_REF || process.env.BASE_BRANCH || baseBranch;
-  if (branchPoints.has(target)) return branchPoints.get(target)!;
-
-  let point: string | null = null;
-  if (git(['check-ref-format', '--branch', target]) !== null) {
-    for (const ref of [`refs/remotes/origin/${target}`, `refs/heads/${target}`]) {
-      point = git(['merge-base', ref, 'HEAD'])?.trim() || null;
-      if (point) break;
-    }
-  }
-  branchPoints.set(target, point);
-  return point;
-}
-
-function splitLines(output: string | null): string[] {
-  return (output ?? '').trim().split('\n').filter(Boolean);
-}
-
-/**
- * Untracked files never appear in `git diff`, so an all-new branch would read as
- * empty. Enumerated separately rather than via `git add -N`, which would mutate
- * the user's index.
- */
-function getUntrackedFiles(projectDir: string): FileChange[] {
-  return splitLines(git(['ls-files', '--others', '--exclude-standard']))
-    .filter((p) => !p.startsWith('.claude/'))
-    .map((p) => {
-      let additions = 0;
-      try {
-        const full = join(projectDir, p);
-        if (statSync(full).size <= 1_000_000) {
-          const text = readFileSync(full, 'utf-8');
-          // Count lines like git: a trailing newline doesn't start a new line.
-          additions = text.split('\n').length - (text === '' || text.endsWith('\n') ? 1 : 0);
-        }
-      } catch {
-        // Unreadable: still worth reporting as a new file.
-      }
-      return { path: p, additions, deletions: 0, isNew: true };
-    });
-}
-
-function getChangedFiles(baseBranch = 'main'): { files: FileChange[]; source: ChangeSource } {
-  const projectDir = PROJECT_DIR;
-  const point = branchPoint(baseBranch);
-
-  if (point) {
-    // A base-relative diff is authoritative: if the base resolves, its answer
-    // stands even when empty (branch is level with its base). Decide on the raw
-    // diff, before parseNumstat drops `.claude/` paths: a branch that only
-    // commits skill edits still has committed work.
-    const committed = git(['diff', '--numstat', point, 'HEAD']);
-    if (committed?.trim()) {
-      // Analyze the branch as it stands, uncommitted edits included, so a skill
-      // or doc Claude just updated counts as updated before it's committed.
-      const files = parseNumstat(git(['diff', '--numstat', point]) ?? committed);
-      return { files: files.concat(getUntrackedFiles(projectDir)), source: 'committed' };
-    }
-  } else {
-    // No base to compare against: guess from the last commit.
-    const last =
-      git(['diff', '--numstat', 'HEAD~1', 'HEAD']) ??
-      git(['show', '--numstat', '--format=', 'HEAD']);
-    if (last?.trim()) return { files: parseNumstat(last), source: 'committed' };
-  }
-
-  // Nothing committed to analyze — fall back to the working tree so an
-  // in-progress change doesn't report a clean bill of health. Without a HEAD
-  // (fresh repo) the diff fails and only untracked files apply.
-  const working = parseNumstat(git(['diff', '--numstat', 'HEAD']) ?? '').concat(
-    getUntrackedFiles(projectDir)
-  );
-  return working.length > 0
-    ? { files: working, source: 'working-tree' }
-    : { files: [], source: 'committed' };
-}
 
 function getRecentCommitMessages(count = 10): string[] {
   return splitLines(git(['log', '--oneline', `-${count}`]));
@@ -344,7 +238,7 @@ function touchesPublicApi(
     source === 'working-tree' || point
       ? [['diff', '-U0', point ?? 'HEAD', '--', filePath]]
       : [
-          ['diff', '-U0', 'HEAD~1', 'HEAD', '--', filePath],
+          ['diff', '-U0', 'HEAD~1', '--', filePath],
           ['show', '-U0', '--format=', 'HEAD', '--', filePath],
         ];
 
@@ -378,7 +272,7 @@ function detectStaleDocs(
   if (!rules?.docs?.length) return [];
 
   const projectDir = PROJECT_DIR;
-  const baseBranch = rules.config?.baseBranch || 'main';
+  const baseBranch = baseBranchOf(rules);
   const changedPaths = new Set(files.map((f) => f.path));
   const publicApiCache = new Map<string, boolean>();
   let publicApi: RegExp | null = null;
@@ -424,42 +318,6 @@ function detectStaleDocs(
   }
 
   return suggestions;
-}
-
-// ============================================================================
-// Improved Glob Matching (with proper dot escaping)
-// ============================================================================
-
-function matchesGlobPattern(filePath: string, pattern: string): boolean {
-  try {
-    // `**/` is zero or more directories, `**` anything, `*` anything within one segment, `?` one
-    // character, `{a,b}` either. Everything else is literal (e.g. Next.js `app/(marketing)/**`).
-    let regexPattern = '';
-    let braces = 0;
-    for (let i = 0; i < pattern.length; i++) {
-      const c = pattern[i];
-      if (pattern.startsWith('**/', i)) {
-        regexPattern += '(?:.*/)?';
-        i += 2;
-      } else if (pattern.startsWith('**', i)) {
-        regexPattern += '.*';
-        i += 1;
-      } else if (c === '*') regexPattern += '[^/]*';
-      else if (c === '?') regexPattern += '[^/]';
-      else if (c === '{') {
-        braces++;
-        regexPattern += '(?:';
-      } else if (c === '}' && braces > 0) {
-        braces--;
-        regexPattern += ')';
-      } else if (c === ',' && braces > 0) regexPattern += '|';
-      else regexPattern += c.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-    }
-
-    return new RegExp(`^${regexPattern}$`).test(filePath);
-  } catch {
-    return false;
-  }
 }
 
 // ============================================================================
@@ -569,6 +427,13 @@ function detectPatterns(
 // Skill Coverage Analysis
 // ============================================================================
 
+const VERIFY_DOMAIN = 'verify';
+
+/** `config.baseBranch`, else the remote's default branch, else `main`. */
+function baseBranchOf(rules: SkillRules | null): string {
+  return rules?.config?.baseBranch || defaultBranch() || 'main';
+}
+
 function loadSkillRules(): SkillRules | null {
   try {
     return JSON.parse(readFileSync(SKILL_RULES_PATH, 'utf-8'));
@@ -586,6 +451,9 @@ function findCoveringSkill(
   let bestSpecificity = 0; // Higher = more specific
 
   for (const [domainName, domain] of Object.entries(rules.domains)) {
+    // Verify skills say how to prove a feature works, not how it is built: a file one of them
+    // covers still needs a skill of its own.
+    if (domainName === VERIFY_DOMAIN) continue;
     // Check domain file triggers
     const domainMatches =
       domain.fileTriggers?.pathPatterns?.some((p) => matchesGlobPattern(filePath, p)) ?? false;
@@ -670,6 +538,7 @@ function findCoveringSkill(
 function inferDomain(filePath: string, rules: SkillRules | null): string {
   if (rules) {
     for (const [domainName, domain] of Object.entries(rules.domains)) {
+      if (domainName === VERIFY_DOMAIN) continue;
       const matches =
         domain.fileTriggers?.pathPatterns?.some((p) => matchesGlobPattern(filePath, p)) ?? false;
       if (matches) return domainName;
@@ -745,7 +614,7 @@ function generateSuggestions(
   // This is content-aware — we parse the skill file for referenced paths rather
   // than using a blunt line-count threshold.
   if (rules) {
-    const baseBranch = rules.config?.baseBranch || 'main';
+    const baseBranch = baseBranchOf(rules);
     const modifiedSkillFiles = getModifiedSkillFiles(baseBranch, source);
     const changedPaths = new Set(files.map((f) => f.path));
 
@@ -904,6 +773,134 @@ EOF`,
 }
 
 // ============================================================================
+// Verify Skills
+// ============================================================================
+
+/**
+ * Verify skills are the skills of the `verify` domain: one per feature, each recording how that
+ * feature is proved to work. Matches them against the branch's changes. Null when the repository
+ * has no `verify` domain.
+ */
+function detectVerifySkills(
+  files: FileChange[],
+  rules: SkillRules | null,
+  source: ChangeSource,
+): VerifyReport | null {
+  const domain = rules?.domains?.[VERIFY_DOMAIN];
+  if (!rules || !domain) return null;
+
+  const modified = getModifiedSkillFiles(baseBranchOf(rules), source);
+  const covered = new Set<string>();
+  const replay: VerifyMatch[] = [];
+  const problems: string[] = [];
+
+  for (const [name, skill] of Object.entries(domain.skills ?? {})) {
+    const patterns = skill.fileTriggers?.pathPatterns ?? [];
+    if (patterns.length === 0) {
+      problems.push(`${name}: no fileTriggers.pathPatterns, so it never matches a change`);
+      continue;
+    }
+    if (!skill.path) {
+      problems.push(`${name}: no path to its file`);
+      continue;
+    }
+    if (!existsSync(join(SKILLS_DIR, skill.path))) {
+      problems.push(`${name}: ${skill.path} doesn't exist`);
+    }
+
+    const matched = files
+      .map((f) => f.path)
+      .filter((path) => patterns.some((pattern) => matchesGlobPattern(path, pattern)));
+    if (matched.length === 0) continue;
+    matched.forEach((path) => covered.add(path));
+    replay.push({
+      name,
+      path: skill.path,
+      description: skill.description,
+      files: matched,
+      updated: modified.has(skill.path),
+    });
+  }
+
+  const uncovered = files.map((f) => f.path).filter((path) => !covered.has(path));
+  return { replay, uncovered, problems };
+}
+
+/** One line per directory, so a large branch stays readable: `src/polls/ (4 files)`. */
+function byDirectory(paths: string[], limit = 12): string[] {
+  const groups = new Map<string, string[]>();
+  for (const path of paths) {
+    const dir = dirname(path);
+    if (!groups.has(dir)) groups.set(dir, []);
+    groups.get(dir)!.push(path);
+  }
+  const lines = [...groups].map(([dir, group]) =>
+    group.length === 1 ? group[0] : `${dir}/ (${group.length} files)`,
+  );
+  const extra = lines.length - limit;
+  return extra > 0 ? [...lines.slice(0, limit), `(+${extra} more directories)`] : lines;
+}
+
+function formatVerify(report: VerifyReport): string[] {
+  const lines: string[] = [];
+  const { replay, uncovered, problems } = report;
+
+  if (replay.length > 0) {
+    lines.push('\u{1F9EA} VERIFY SKILLS TO REPLAY');
+    for (const match of replay) {
+      const extra = match.files.length - 3;
+      const shown = match.files.slice(0, 3).join(', ');
+      lines.push(`   \u2192 ${match.path}${match.updated ? ' (updated on this branch)' : ''}`);
+      lines.push(`      Proves: ${match.description}`);
+      lines.push(`      Changed: ${shown}${extra > 0 ? ` (+${extra} more)` : ''}`);
+      lines.push('');
+    }
+  }
+  if (uncovered.length > 0) {
+    lines.push('\u2753 NO VERIFY SKILL covers these changes');
+    for (const line of byDirectory(uncovered)) lines.push(`   ${line}`);
+    lines.push(
+      '   If they change behaviour someone can observe, verify it and write a verify skill.',
+    );
+    lines.push('');
+  }
+  if (problems.length > 0) {
+    lines.push('\u26A0\uFE0F  VERIFY SKILLS TO FIX (skill-rules.json, domains.verify.skills)');
+    for (const problem of problems) lines.push(`   \u2192 ${problem}`);
+    lines.push('');
+  }
+  if (lines.length > 0) lines.push('   Run /thoth:verify to replay and write verify skills.', '');
+  return lines;
+}
+
+/** `--verify`: only the verify skills, for /thoth:verify. */
+function formatVerifyOnly(
+  files: FileChange[],
+  report: VerifyReport | null,
+  rules: SkillRules | null,
+): string {
+  const rule = '\u2501'.repeat(65);
+  const lines = ['', rule, '\u{1F9EA} VERIFY SKILLS', rule, ''];
+  if (!rules) {
+    lines.push(
+      'This repository has no .claude/skills/skill-rules.json, so it has no verify skills.',
+      'Run /thoth:setup first.',
+    );
+  } else if (!report) {
+    lines.push(
+      'skill-rules.json has no `verify` domain yet, so no verify skills are registered.',
+      'Verify the change, then write the first verify skill and add the domain.',
+    );
+  } else {
+    lines.push(`\u{1F4CA} Files changed: ${files.length}`, '');
+    const body = formatVerify(report);
+    lines.push(...(body.length > 0 ? body.slice(0, -2) : ['No changes to verify.']));
+  }
+  lines.push('', rule, '');
+  return lines.join('\n');
+}
+
+// ============================================================================
 // Output Formatting
 // ============================================================================
 
@@ -912,6 +909,7 @@ function formatOutput(
   patterns: PatternDetection[],
   suggestions: SkillSuggestion[],
   docSuggestions: DocSuggestion[],
+  verify: VerifyReport | null,
   commitMessages: string[],
   branch: string,
   rules: SkillRules | null,
@@ -1046,6 +1044,8 @@ function formatOutput(
     lines.push('');
   }
 
+  if (verify) lines.push(...formatVerify(verify));
+
   // Recent commits for context
   if (commitMessages.length > 0) {
     lines.push('\u{1F4DD} RECENT COMMITS');
@@ -1075,8 +1075,13 @@ function formatOutput(
 
 async function main() {
   const rules = loadSkillRules();
-  const baseBranch = rules?.config?.baseBranch || 'main';
-  const { files, source } = getChangedFiles(baseBranch);
+  const { files, source } = getChangedFiles(baseBranchOf(rules));
+  const verify = detectVerifySkills(files, rules, source);
+  if (process.argv.includes('--verify')) {
+    process.stdout.write(formatVerifyOnly(files, verify, rules));
+    process.exit(0);
+  }
+
   const commitMessages = getRecentCommitMessages();
   const branch = getCurrentBranch();
 
@@ -1089,6 +1094,7 @@ async function main() {
     patterns,
     suggestions,
     docSuggestions,
+    verify,
     commitMessages,
     branch,
     rules,

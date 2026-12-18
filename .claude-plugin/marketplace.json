@@ -8,7 +8,7 @@
     {
       "name": "thoth",
       "source": "./plugin",
-      "description": "Skill activation, skill evolution, and a review gate before every PR."
+      "description": "Skill activation, skill evolution, verify skills, and a review gate before every PR."
     }
   ]
 }
