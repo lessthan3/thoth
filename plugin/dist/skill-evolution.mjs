@@ -18,7 +18,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { PROJECT_DIR, SKILLS_DIR, SKILL_RULES_PATH } from './project.mjs';
-import { branchPoint, getChangedFiles, git, splitLines, } from './changes.mjs';
+import { branchPoint, defaultBranch, getChangedFiles, git, splitLines, } from './changes.mjs';
 import { matchesGlobPattern } from './glob.mjs';
 // ============================================================================
 // Git Analysis (with CI/shallow clone support)
@@ -125,7 +125,7 @@ function detectStaleDocs(files, rules, source) {
     if (!rules?.docs?.length)
         return [];
     const projectDir = PROJECT_DIR;
-    const baseBranch = rules.config?.baseBranch || 'main';
+    const baseBranch = baseBranchOf(rules);
     const changedPaths = new Set(files.map((f) => f.path));
     const publicApiCache = new Map();
     let publicApi = null;
@@ -261,6 +261,11 @@ function detectPatterns(files, globalPatterns, evolutionPatterns) {
 // ============================================================================
 // Skill Coverage Analysis
 // ============================================================================
+const VERIFY_DOMAIN = 'verify';
+/** `config.baseBranch`, else the remote's default branch, else `main`. */
+function baseBranchOf(rules) {
+    return rules?.config?.baseBranch || defaultBranch() || 'main';
+}
 function loadSkillRules() {
     try {
         return JSON.parse(readFileSync(SKILL_RULES_PATH, 'utf-8'));
@@ -274,6 +279,10 @@ function findCoveringSkill(filePath, rules) {
     let bestMatch = null;
     let bestSpecificity = 0; // Higher = more specific
     for (const [domainName, domain] of Object.entries(rules.domains)) {
+        // Verify skills say how to prove a feature works, not how it is built: a file one of them
+        // covers still needs a skill of its own.
+        if (domainName === VERIFY_DOMAIN)
+            continue;
         // Check domain file triggers
         const domainMatches = domain.fileTriggers?.pathPatterns?.some((p) => matchesGlobPattern(filePath, p)) ?? false;
         if (!domainMatches)
@@ -407,7 +416,7 @@ function generateSuggestions(files, patterns, rules, source) {
     // This is content-aware — we parse the skill file for referenced paths rather
     // than using a blunt line-count threshold.
     if (rules) {
-        const baseBranch = rules.config?.baseBranch || 'main';
+        const baseBranch = baseBranchOf(rules);
         const modifiedSkillFiles = getModifiedSkillFiles(baseBranch, source);
         const changedPaths = new Set(files.map((f) => f.path));
         for (const [skillPath, { result }] of coverageBySkillPath) {
@@ -557,9 +566,114 @@ EOF`,
     });
 }
 // ============================================================================
+// Verify Skills
+// ============================================================================
+/**
+ * Verify skills are the skills of the `verify` domain: one per feature, each recording how that
+ * feature is proved to work. Matches them against the branch's changes. Null when the repository
+ * has no `verify` domain.
+ */
+function detectVerifySkills(files, rules, source) {
+    const domain = rules?.domains?.[VERIFY_DOMAIN];
+    if (!rules || !domain)
+        return null;
+    const modified = getModifiedSkillFiles(baseBranchOf(rules), source);
+    const covered = new Set();
+    const replay = [];
+    const problems = [];
+    for (const [name, skill] of Object.entries(domain.skills ?? {})) {
+        const patterns = skill.fileTriggers?.pathPatterns ?? [];
+        if (patterns.length === 0) {
+            problems.push(`${name}: no fileTriggers.pathPatterns, so it never matches a change`);
+            continue;
+        }
+        const exists = existsSync(join(SKILLS_DIR, skill.path));
+        if (!exists)
+            problems.push(`${name}: ${skill.path} doesn't exist`);
+        const matched = files
+            .map((f) => f.path)
+            .filter((path) => patterns.some((pattern) => matchesGlobPattern(path, pattern)));
+        if (matched.length === 0)
+            continue;
+        matched.forEach((path) => covered.add(path));
+        replay.push({
+            name,
+            path: skill.path,
+            description: skill.description,
+            files: matched,
+            exists,
+            updated: modified.has(skill.path),
+        });
+    }
+    const uncovered = files.map((f) => f.path).filter((path) => !covered.has(path));
+    return { replay, uncovered, problems };
+}
+/** One line per directory, so a large branch stays readable: `src/polls/ (4 files)`. */
+function byDirectory(paths, limit = 12) {
+    const groups = new Map();
+    for (const path of paths) {
+        const dir = dirname(path);
+        if (!groups.has(dir))
+            groups.set(dir, []);
+        groups.get(dir).push(path);
+    }
+    const lines = [...groups].map(([dir, group]) => group.length === 1 ? group[0] : `${dir}/ (${group.length} files)`);
+    const extra = lines.length - limit;
+    return extra > 0 ? [...lines.slice(0, limit), `(+${extra} more directories)`] : lines;
+}
+function formatVerify(report) {
+    const lines = [];
+    const { replay, uncovered, problems } = report;
+    if (replay.length > 0) {
+        lines.push('\u{1F9EA} VERIFY SKILLS TO REPLAY');
+        for (const match of replay) {
+            const extra = match.files.length - 3;
+            const shown = match.files.slice(0, 3).join(', ');
+            lines.push(`   \u2192 ${match.path}${match.updated ? ' (updated on this branch)' : ''}`);
+            lines.push(`      Proves: ${match.description}`);
+            lines.push(`      Changed: ${shown}${extra > 0 ? ` (+${extra} more)` : ''}`);
+            lines.push('');
+        }
+    }
+    if (uncovered.length > 0) {
+        lines.push('\u2753 NO VERIFY SKILL covers these changes');
+        for (const line of byDirectory(uncovered))
+            lines.push(`   ${line}`);
+        lines.push('   If they change behaviour someone can observe, verify it and write a verify skill.');
+        lines.push('');
+    }
+    if (problems.length > 0) {
+        lines.push('\u26A0\uFE0F  VERIFY SKILLS TO FIX (skill-rules.json, domains.verify.skills)');
+        for (const problem of problems)
+            lines.push(`   \u2192 ${problem}`);
+        lines.push('');
+    }
+    if (lines.length > 0)
+        lines.push('   Run /thoth:verify to replay and write verify skills.', '');
+    return lines;
+}
+/** `--verify`: only the verify skills, for /thoth:verify. */
+function formatVerifyOnly(files, report, rules) {
+    const rule = '\u2501'.repeat(65);
+    const lines = ['', rule, '\u{1F9EA} VERIFY SKILLS', rule, ''];
+    if (!rules) {
+        lines.push('This repository has no .claude/skills/skill-rules.json, so it has no verify skills.', 'Run /thoth:setup first.');
+    }
+    else if (!report) {
+        lines.push('skill-rules.json has no `verify` domain yet, so no verify skills are registered.', 'Verify the change, then write the first verify skill and add the domain.');
+    }
+    else {
+        lines.push(`\u{1F4CA} Files changed: ${files.length}`, '');
+        const body = formatVerify(report);
+        lines.push(...(body.length > 0 ? body.slice(0, -2) : ['No changes to verify.']));
+    }
+    lines.push('', rule, '');
+    return lines.join('\n');
+}
+// ============================================================================
 // Output Formatting
 // ============================================================================
-function formatOutput(files, patterns, suggestions, docSuggestions, commitMessages, branch, rules, source) {
+function formatOutput(files, patterns, suggestions, docSuggestions, verify, commitMessages, branch, rules, source) {
     const lines = [];
     lines.push('');
     lines.push('\u2501'.repeat(65));
@@ -678,6 +792,8 @@ function formatOutput(files, patterns, suggestions, docSuggestions, commitMessag
         lines.push('✅ Docs look current for these changes.');
         lines.push('');
     }
+    if (verify)
+        lines.push(...formatVerify(verify));
     // Recent commits for context
     if (commitMessages.length > 0) {
         lines.push('\u{1F4DD} RECENT COMMITS');
@@ -701,14 +817,18 @@ function formatOutput(files, patterns, suggestions, docSuggestions, commitMessag
 // ============================================================================
 async function main() {
     const rules = loadSkillRules();
-    const baseBranch = rules?.config?.baseBranch || 'main';
-    const { files, source } = getChangedFiles(baseBranch);
+    const { files, source } = getChangedFiles(baseBranchOf(rules));
+    const verify = detectVerifySkills(files, rules, source);
+    if (process.argv.includes('--verify')) {
+        process.stdout.write(formatVerifyOnly(files, verify, rules));
+        process.exit(0);
+    }
     const commitMessages = getRecentCommitMessages();
     const branch = getCurrentBranch();
     const patterns = detectPatterns(files, rules?.globalPatterns, rules?.config?.evolutionPatterns);
     const suggestions = generateSuggestions(files, patterns, rules, source);
     const docSuggestions = detectStaleDocs(files, rules, source);
-    const output = formatOutput(files, patterns, suggestions, docSuggestions, commitMessages, branch, rules, source);
+    const output = formatOutput(files, patterns, suggestions, docSuggestions, verify, commitMessages, branch, rules, source);
     process.stdout.write(output);
     process.exit(0);
 }

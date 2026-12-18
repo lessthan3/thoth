@@ -30,7 +30,7 @@ function resolveRoot(dir) {
 export let PROJECT_DIR = resolveRoot(process.cwd());
 export let SKILLS_DIR = join(PROJECT_DIR, '.claude', 'skills');
 export let SKILL_RULES_PATH = join(SKILLS_DIR, 'skill-rules.json');
-/** Holds the repository's own verify skill, if it has one, and its recorded `recipes/`. */
+/** Holds the repository's verify skills: the general one and one file per feature. */
 export let VERIFY_DIR = join(SKILLS_DIR, 'verify');
 /**
  * Point Thoth at the directory Claude is working in. Hooks pass the payload's `cwd`, which
@@ -51,8 +51,8 @@ export function hasSkillRules() {
     return existsSync(SKILL_RULES_PATH);
 }
 /**
- * True when this repository has a `.claude/skills/verify/` folder: a verify skill of its own or
- * recorded recipes live there. Recording the first recipe is what turns the gate's verify step on.
+ * True when this repository has a `.claude/skills/verify/` folder: its verify skills live
+ * there. Writing the first one is what turns the gate's verify step on.
  */
 export function hasVerify() {
     return existsSync(VERIFY_DIR);

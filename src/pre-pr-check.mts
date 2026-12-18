@@ -7,7 +7,7 @@
  *
  * The marker is an honour system, and Claude learns to append it up front. So in a repository
  * that verifies, the gate also reads the PR description and blocks until it holds the proof
- * /thoth:verify writes: a `Recipes:` line.
+ * /thoth:verify writes: a `Verify skills:` line.
  *
  * Input (stdin): the PreToolUse hook payload, with the Bash command in `tool_input.command`.
  * Output (stdout): a deny decision when the command opens a PR without the completion marker or
@@ -31,9 +31,9 @@ const MARKER = 'pre-pr-checks-done';
 const MARKER_COMMENT = new RegExp(`(^|\\s)#\\s*${MARKER}\\s*$`);
 
 const BODY_FILE = /(?:--body-file|-F)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/;
-// The line of the proof that names the recipes, at the start of a line of the description. A
+// The line of the proof that names the verify skills, at the start of a line of the description. A
 // body passed inline may carry its newlines as a literal `\n`.
-const PROOF_LINE = /(?:^|\n|\\n)[ \t>*_-]*Recipes:[ \t*_]*\S/;
+const PROOF_LINE = /(?:^|\n|\\n)[ \t>*_-]*Verify skills:[ \t*_]*\S/;
 
 /**
  * True when the PR description holds the proof. The description is the command's own text
@@ -58,18 +58,19 @@ const NO_PROOF = [
   "⚠️ BLOCKED: the PR description has no proof from /thoth:verify.",
   '',
   'This repository verifies its changes (.claude/skills/verify/). The description must hold the',
-  'proof block /thoth:verify ends with, including its `Recipes:` line.',
+  'proof block /thoth:verify ends with, including its `Verify skills:` line.',
   '',
   'STEP 1 (MANDATORY):',
   '  Use the Skill tool with skill="thoth:verify"',
-  "  Follow it even if you verified the change another way: it records how, so the next change",
-  '  to this feature replays it. If you already ran it in this conversation, skip to step 2.',
+  "  Follow it even if you verified the change another way: it writes down how, as a verify",
+  '  skill the next change to this feature replays. If you already ran it in this',
+  '  conversation, skip to step 2.',
   '',
   'STEP 2:',
   '  Put its proof block in the PR description, under the verification heading if the template',
   '  has one. Pass the description with --body or --body-file, then re-run the command.',
   '',
-  '⛔ DO NOT write a `Recipes:` line for a recipe you did not replay or record.',
+  '⛔ DO NOT write a `Verify skills:` line for a skill you did not replay or write.',
 ].join('\n');
 
 function denyReason(checkSkills: boolean, verify: boolean): string {
@@ -92,9 +93,9 @@ function denyReason(checkSkills: boolean, verify: boolean): string {
     names.push('/thoth:verify');
     steps.push(
       'Use the Skill tool with skill="thoth:verify"\n' +
-        '  Replay the recipes for what changed and record new ones. Put the proof in the PR\n' +
-        '  description: the gate looks for its `Recipes:` line. If the code changed since you\n' +
-        '  last verified, replay again.',
+        '  Replay the verify skills for what changed and write new ones. Put the proof in the\n' +
+        '  PR description: the gate looks for its `Verify skills:` line. If the code changed\n' +
+        '  since you last verified, replay again.',
     );
   }
   const checks =

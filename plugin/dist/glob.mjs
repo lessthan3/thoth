@@ -1,5 +1,5 @@
 /**
- * Glob matching for the path patterns in skill-rules.json and verify recipes.
+ * Glob matching for the path patterns in skill-rules.json.
  */
 export function matchesGlobPattern(filePath, pattern) {
     try {

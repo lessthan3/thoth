@@ -1,5 +1,5 @@
 /**
- * What a branch changed, read from git. Shared by skill evolution and verify recipes.
+ * What a branch changed, read from git. Shared by skill evolution and its verify skills.
  */
 import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
