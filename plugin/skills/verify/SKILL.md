@@ -143,12 +143,13 @@ Not verified: <what, and why>
 
 The pre-PR gate looks for the `Verify skills:` line at the start of a line of the PR
 description. When nothing on the branch changes behaviour someone can observe, write
-`Verify skills: none (<why>)`.
+`Verify skills: none (<why>)`. The gate asks for the line in a repository whose
+`skill-rules.json` has a `verify` domain.
 
 A check you could not run is `Not verified`, with the reason. Never report it as passed, and
 never swap in a weaker check without saying so.
 
 The proof goes in the PR description: under the template's verification heading if it has one
 (such as `## How did you verify it:`), otherwise under `## Proof`. If the work is tracked in an
-issue that asks for proof, put it there too. Leave new and changed verify skills in the working
-tree for the developer to commit with the change, unless they asked you to commit.
+issue that asks for proof, put it there too. New and changed verify skills, their
+scripts and the `skill-rules.json` entry are part of the change: they go in the same PR.

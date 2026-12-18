@@ -6,7 +6,7 @@
  * read the current values after a hook calls `useProjectFrom()`.
  */
 
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
 
@@ -33,8 +33,6 @@ function resolveRoot(dir: string): string {
 export let PROJECT_DIR: string = resolveRoot(process.cwd());
 export let SKILLS_DIR: string = join(PROJECT_DIR, '.claude', 'skills');
 export let SKILL_RULES_PATH: string = join(SKILLS_DIR, 'skill-rules.json');
-/** Holds the repository's verify skills: the general one and one file per feature. */
-export let VERIFY_DIR: string = join(SKILLS_DIR, 'verify');
 
 /**
  * Point Thoth at the directory Claude is working in. Hooks pass the payload's `cwd`, which
@@ -47,7 +45,6 @@ export function useProjectFrom(dir: string | undefined): void {
   PROJECT_DIR = gitRoot(dir) ?? dir;
   SKILLS_DIR = join(PROJECT_DIR, '.claude', 'skills');
   SKILL_RULES_PATH = join(SKILLS_DIR, 'skill-rules.json');
-  VERIFY_DIR = join(SKILLS_DIR, 'verify');
 }
 
 /** True when this repository has set Thoth up. Without it, Thoth's skill features stay silent. */
@@ -56,9 +53,13 @@ export function hasSkillRules(): boolean {
 }
 
 /**
- * True when this repository has a `.claude/skills/verify/` folder: its verify skills live
- * there. Writing the first one is what turns the gate's verify step on.
+ * True when this repository's skill-rules.json has a `verify` domain: its verify skills are
+ * registered there. Writing the first one is what turns the gate's verify step on.
  */
 export function hasVerify(): boolean {
-  return existsSync(VERIFY_DIR);
+  try {
+    return Boolean(JSON.parse(readFileSync(SKILL_RULES_PATH, 'utf-8'))?.domains?.verify);
+  } catch {
+    return false;
+  }
 }

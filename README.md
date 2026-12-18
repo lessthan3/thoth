@@ -19,7 +19,7 @@ working it out again. See [Verify skills](#verify-skills).
 
 **Pre-PR Gate**: blocks `gh pr create` until Claude has run `/thoth:self-review`, plus
 `/thoth:check-skills` in repositories that have skill rules and `/thoth:verify` in repositories
-that have a `.claude/skills/verify/` folder. See
+whose skill rules have a `verify` domain. See
 [Self-review before PRs](#self-review-before-prs).
 
 Thoth is one plugin for every repository. The engine lives in the plugin; each repository keeps
@@ -223,10 +223,10 @@ such as the checks CI runs and how to start the stack. `/thoth:verify` reads it 
 A verify skill doesn't count as skill coverage for the files it matches. It says how to prove a
 feature works, not how the feature is built.
 
-**The gate.** The pre-PR gate requires `/thoth:verify` in a repository that has a
-`.claude/skills/verify/` folder. There the gate also reads the PR description (`--body`, or the
-`--body-file`) and blocks until it holds the proof's `Verify skills:` line, so the completion
-marker alone does not open the PR.
+**The gate.** The pre-PR gate requires `/thoth:verify` in a repository whose
+`skill-rules.json` has a `verify` domain. There the gate also reads the PR description
+(`--body`, or the `--body-file`) and blocks until it holds the proof's `Verify skills:` line, so
+the completion marker alone does not open the PR.
 
 ## Self-review before PRs
 

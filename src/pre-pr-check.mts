@@ -3,7 +3,7 @@
  *
  * Blocks Claude from opening a pull request until it has reviewed the change. Every repository
  * needs /thoth:self-review; repositories with a skill-rules.json also need /thoth:check-skills,
- * and repositories with a `.claude/skills/verify/` folder also need /thoth:verify.
+ * and repositories whose skill-rules.json has a `verify` domain also need /thoth:verify.
  *
  * The marker is an honour system, and Claude learns to append it up front. So in a repository
  * that verifies, the gate also reads the PR description and blocks until it holds the proof
@@ -32,8 +32,8 @@ const MARKER_COMMENT = new RegExp(`(^|\\s)#\\s*${MARKER}\\s*$`);
 
 const BODY_FILE = /(?:--body-file|-F)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/;
 // The line of the proof that names the verify skills, at the start of a line of the description. A
-// body passed inline may carry its newlines as a literal `\n`.
-const PROOF_LINE = /(?:^|\n|\\n)[ \t>*_-]*Verify skills:[ \t*_]*\S/;
+// body passed inline may carry its newlines as a literal `\n`, or open with the line.
+const PROOF_LINE = /(?:^|\n|\\n|["'])[ \t>*_-]*Verify skills:[ \t*_]*\S/;
 
 /**
  * True when the PR description holds the proof. The description is the command's own text
@@ -57,8 +57,8 @@ function hasProof(command: string, cwd: string): boolean {
 const NO_PROOF = [
   "⚠️ BLOCKED: the PR description has no proof from /thoth:verify.",
   '',
-  'This repository verifies its changes (.claude/skills/verify/). The description must hold the',
-  'proof block /thoth:verify ends with, including its `Verify skills:` line.',
+  'This repository has verify skills (the `verify` domain in skill-rules.json). The description',
+  'must hold the proof block /thoth:verify ends with, including its `Verify skills:` line.',
   '',
   'STEP 1 (MANDATORY):',
   '  Use the Skill tool with skill="thoth:verify"',

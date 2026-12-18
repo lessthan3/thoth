@@ -353,6 +353,8 @@ function findCoveringSkill(filePath, rules) {
 function inferDomain(filePath, rules) {
     if (rules) {
         for (const [domainName, domain] of Object.entries(rules.domains)) {
+            if (domainName === VERIFY_DOMAIN)
+                continue;
             const matches = domain.fileTriggers?.pathPatterns?.some((p) => matchesGlobPattern(filePath, p)) ?? false;
             if (matches)
                 return domainName;
@@ -587,9 +589,13 @@ function detectVerifySkills(files, rules, source) {
             problems.push(`${name}: no fileTriggers.pathPatterns, so it never matches a change`);
             continue;
         }
-        const exists = existsSync(join(SKILLS_DIR, skill.path));
-        if (!exists)
+        if (!skill.path) {
+            problems.push(`${name}: no path to its file`);
+            continue;
+        }
+        if (!existsSync(join(SKILLS_DIR, skill.path))) {
             problems.push(`${name}: ${skill.path} doesn't exist`);
+        }
         const matched = files
             .map((f) => f.path)
             .filter((path) => patterns.some((pattern) => matchesGlobPattern(path, pattern)));
@@ -601,7 +607,6 @@ function detectVerifySkills(files, rules, source) {
             path: skill.path,
             description: skill.description,
             files: matched,
-            exists,
             updated: modified.has(skill.path),
         });
     }

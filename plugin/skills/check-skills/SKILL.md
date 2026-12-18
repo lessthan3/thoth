@@ -45,8 +45,9 @@ It reports:
   4. `(MISSING — create it)` means there's no doc at that path yet. Create it only if the change
      warrants one; otherwise say so.
   5. If a listed doc genuinely needs no change, say why instead of editing it.
-- **VERIFY SKILLS TO REPLAY / NO VERIFY SKILL**: don't act on these here. `/thoth:verify`
-  replays and writes verify skills, and the pre-PR gate runs it after the review.
+- **VERIFY SKILLS TO REPLAY / NO VERIFY SKILL / VERIFY SKILLS TO FIX**: don't act on these
+  here. `/thoth:verify` replays, writes and fixes verify skills, and the pre-PR gate runs it
+  after the review.
 - **No suggestions**: current coverage is adequate.
 
 Skill paths in the output are relative to `.claude/skills/`. When it suggests updating
